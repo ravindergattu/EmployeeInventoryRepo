@@ -1,4 +1,4 @@
-name: EmployeeInventory Phase 4 pilot
+name: EmployeeInventory gated pilot CI
 
 on:
   push:
@@ -9,29 +9,13 @@ permissions:
   packages: write
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Build and publish commit-pinned pilot image
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_ACTOR: ${{ github.actor }}
-        run: |
-          set -euo pipefail
-          image="ghcr.io/${GITHUB_REPOSITORY,,}"
-          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_ACTOR" --password-stdin
-          docker buildx build --push --tag "$image:$GITHUB_SHA" --metadata-file image.json .
-          digest="$(jq -er '.["containerimage.digest"]' image.json)"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          printf '%s@%s\n' "$image" "$digest" > container-image-reference.txt
-      - name: Upload release evidence
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: container-image-reference
-          path: container-image-reference.txt
-          if-no-files-found: error
-          retention-days: 30
+  quality:
+    uses: ./.github/workflows/dotnet-angular-ci.yml
+    with:
+      dotnet-solution: backend/Api/Api.csproj
+      integration-test-project: backend/IntegrationTests/IntegrationTests.csproj
+      angular-directory: frontend
+      playwright-tests: true
+      ghcr-image-name: ravindergattu/employeeinventoryrepo
+      gitleaks-image: ghcr.io/gitleaks/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+      trivy-image: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36

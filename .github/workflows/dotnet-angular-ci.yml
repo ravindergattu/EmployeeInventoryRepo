@@ -1,0 +1,244 @@
+name: Reusable .NET and Angular CI
+
+on:
+  workflow_call:
+    inputs:
+      dotnet-solution:
+        description: Relative path to the .NET solution.
+        required: true
+        type: string
+      angular-directory:
+        description: Relative path to the Angular workspace.
+        required: true
+        type: string
+      integration-test-project:
+        description: Optional dedicated .NET integration test project.
+        type: string
+        default: ""
+      angular-unit-tests:
+        description: Run the Angular workspace's test:ci script.
+        type: boolean
+        default: false
+      playwright-tests:
+        description: Run the Angular workspace's test:e2e script against a disposable test target.
+        type: boolean
+        default: false
+      gitleaks-image:
+        description: Approved ghcr.io/gitleaks/gitleaks image pinned by SHA-256. Required for publication.
+        type: string
+        default: ""
+      trivy-image:
+        description: Approved ghcr.io/aquasecurity/trivy image pinned by SHA-256. Required for publication.
+        type: string
+        default: ""
+      container-context:
+        description: Relative Docker build context for the deployable application image.
+        required: false
+        type: string
+        default: .
+      container-file:
+        description: Relative path to the deployable application Dockerfile.
+        required: false
+        type: string
+        default: Dockerfile
+      ghcr-image-name:
+        description: Lowercase owner/repository path for the immutable GHCR image.
+        required: false
+        type: string
+        default: ""
+      migration-project:
+        description: Relative EF Core migrations project path for a bounded SQL script artifact.
+        required: false
+        type: string
+        default: ""
+      migration-startup-project:
+        description: Relative startup project path used by dotnet-ef design-time services.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_SOLUTION: ${{ inputs.dotnet-solution }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Scan tracked source for secrets
+        if: inputs.gitleaks-image != '' || inputs.ghcr-image-name != ''
+        env:
+          GITLEAKS_IMAGE: ${{ inputs.gitleaks-image }}
+        run: |
+          set -euo pipefail
+          [[ "$GITLEAKS_IMAGE" =~ ^ghcr\.io/gitleaks/gitleaks@sha256:[a-f0-9]{64}$ ]]
+          scan_dir="$(mktemp -d)"
+          git ls-files --cached -z | tar --create --null --no-recursion --files-from=- | tar -x -C "$scan_dir"
+          docker run --rm --network none --mount "type=bind,source=$scan_dir,target=/source,readonly" \
+            "$GITLEAKS_IMAGE" dir --redact=100 /source
+
+      - name: Install .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ${{ inputs.angular-directory }}/package-lock.json
+
+      - name: Restore and audit .NET dependencies
+        run: dotnet restore "$DOTNET_SOLUTION" -warnaserror:NU1901,NU1902,NU1903,NU1904
+
+      - name: Build .NET solution
+        run: dotnet build "$DOTNET_SOLUTION" --configuration Release --no-restore
+
+      - name: Test .NET solution
+        run: dotnet test "$DOTNET_SOLUTION" --configuration Release --no-build --logger "trx;LogFilePrefix=tests"
+
+      - name: Run dedicated .NET integration tests
+        if: inputs.integration-test-project != ''
+        env:
+          INTEGRATION_TEST_PROJECT: ${{ inputs.integration-test-project }}
+        run: dotnet test "$INTEGRATION_TEST_PROJECT" --configuration Release -warnaserror:NU1901,NU1902,NU1903,NU1904 --logger "trx;LogFilePrefix=integration"
+
+      - name: Generate idempotent database migration script
+        if: inputs.migration-project != '' && inputs.migration-startup-project != ''
+        env:
+          MIGRATION_PROJECT: ${{ inputs.migration-project }}
+          STARTUP_PROJECT: ${{ inputs.migration-startup-project }}
+        run: |
+          set -euo pipefail
+          dotnet tool install --global dotnet-ef --version 10.0.14
+          dotnet ef migrations script --idempotent \
+            --project "$MIGRATION_PROJECT" \
+            --startup-project "$STARTUP_PROJECT" \
+            --output migration.sql
+
+      - name: Upload database migration script
+        if: inputs.migration-project != '' && inputs.migration-startup-project != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: database-migration-script
+          path: migration.sql
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Install Angular dependencies
+        working-directory: ${{ inputs.angular-directory }}
+        run: npm ci
+
+      - name: Build Angular application
+        working-directory: ${{ inputs.angular-directory }}
+        run: npm run build
+
+      - name: Audit Angular production dependencies
+        working-directory: ${{ inputs.angular-directory }}
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Run Angular unit tests
+        if: inputs.angular-unit-tests
+        working-directory: ${{ inputs.angular-directory }}
+        run: npm run test:ci
+
+      - name: Run Playwright browser tests
+        if: inputs.playwright-tests
+        working-directory: ${{ inputs.angular-directory }}
+        run: |
+          npx --no-install playwright install --with-deps --only-shell chromium
+          npm run test:e2e
+
+      - name: Upload test and build evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ci-evidence-${{ github.run_id }}
+          path: |
+            **/TestResults/*.trx
+            ${{ inputs.angular-directory }}/dist/
+            ${{ inputs.angular-directory }}/playwright-report/
+          if-no-files-found: warn
+          retention-days: 7
+
+  publish-container:
+    if: inputs.ghcr-image-name != '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Validate GHCR image name
+        env:
+          IMAGE_NAME: ${{ inputs.ghcr-image-name }}
+          TRIVY_IMAGE: ${{ inputs.trivy-image }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_NAME" =~ ^[a-z0-9][a-z0-9-]{0,38}/[a-z0-9][a-z0-9._-]{0,99}$ ]]
+          [[ "$IMAGE_NAME" == "${GITHUB_REPOSITORY,,}" ]]
+          [[ "$TRIVY_IMAGE" =~ ^ghcr\.io/aquasecurity/trivy@sha256:[a-f0-9]{64}$ ]]
+
+      - name: Build and scan the local container image
+        env:
+          BUILD_CONTEXT: ${{ inputs.container-context }}
+          DOCKERFILE: ${{ inputs.container-file }}
+          IMAGE_NAME: ${{ inputs.ghcr-image-name }}
+          TRIVY_IMAGE: ${{ inputs.trivy-image }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$IMAGE_NAME:$GITHUB_SHA"
+          scan_dir="$(mktemp -d)"
+          docker build --tag "$image" --file "$DOCKERFILE" -- "$BUILD_CONTEXT"
+          docker save "$image" --output "$scan_dir/image.tar"
+          docker run --rm --mount "type=bind,source=$scan_dir,target=/scan,readonly" "$TRIVY_IMAGE" \
+            image --input /scan/image.tar --scanners vuln --severity HIGH,CRITICAL --exit-code 1 --format json \
+            > container-scan.json
+
+      - name: Publish the scanned image and create release evidence
+        env:
+          IMAGE_NAME: ${{ inputs.ghcr-image-name }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$IMAGE_NAME:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          IMAGE_DIGEST="$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er .digest)"
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'ghcr.io/%s@%s\n' "$IMAGE_NAME" "$IMAGE_DIGEST" > container-image-reference.txt
+          jq -n --arg commit "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" \
+            --arg image "ghcr.io/$IMAGE_NAME@$IMAGE_DIGEST" '{commit: $commit, run: $run, image: $image}' > release-manifest.json
+
+      - name: Upload immutable image reference
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: container-image-reference
+          path: container-image-reference.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload container scan and release manifest
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: container-quality-evidence
+          path: |
+            container-scan.json
+            release-manifest.json
+          if-no-files-found: ignore
+          retention-days: 30
