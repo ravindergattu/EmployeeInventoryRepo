@@ -4,5 +4,18 @@ app.Use(async (ctx,next)=>{try{await next();}catch(Exception e) when(e is Argume
 if(app.Environment.IsDevelopment()){app.UseSwagger();app.UseSwaggerUI();}
 app.UseDefaultFiles();
 app.UseStaticFiles();
+if (app.Configuration.GetValue<bool>("PilotSmokeFailure"))
+{
+    app.Use(async (context, next) =>
+    {
+        if (HttpMethods.IsGet(context.Request.Method) && context.Request.Path == "/api/history")
+        {
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            return;
+        }
+
+        await next(context);
+    });
+}
 using(var scope=app.Services.CreateScope()){await scope.ServiceProvider.GetRequiredService<InventoryDb>().Database.EnsureCreatedAsync();}
 app.MapGet("/api/employees",(ISender s,CancellationToken ct)=>s.Send(new EmployeesQuery(),ct));app.MapGet("/api/assets",(ISender s,CancellationToken ct)=>s.Send(new AssetsQuery(),ct));app.MapGet("/api/history",(ISender s,CancellationToken ct)=>s.Send(new HistoryQuery(),ct));app.MapPost("/api/employees",(SaveEmployee c,ISender s,CancellationToken ct)=>s.Send(c,ct));app.MapPost("/api/assets",(SaveAsset c,ISender s,CancellationToken ct)=>s.Send(c,ct));app.MapPost("/api/assign",(AssignAsset c,ISender s,CancellationToken ct)=>s.Send(c,ct));app.MapPost("/api/return",(ReturnAsset c,ISender s,CancellationToken ct)=>s.Send(c,ct));app.Run();
