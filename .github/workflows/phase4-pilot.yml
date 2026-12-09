@@ -1,0 +1,37 @@
+name: EmployeeInventory Phase 4 pilot
+
+on:
+  push:
+    branches: [feature/phase4-local-pilot]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and publish commit-pinned pilot image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_ACTOR" --password-stdin
+          docker buildx build --push --tag "$image:$GITHUB_SHA" --metadata-file image.json .
+          digest="$(jq -er '.["containerimage.digest"]' image.json)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf '%s@%s\n' "$image" "$digest" > container-image-reference.txt
+      - name: Upload release evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: container-image-reference
+          path: container-image-reference.txt
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,9 @@
+
+{
+  "/api": {
+    "target": "http://host.rancher-desktop.internal:5096",
+    "secure": false,
+    "changeOrigin": true,
+    "logLevel": "debug"
+  }
+}
