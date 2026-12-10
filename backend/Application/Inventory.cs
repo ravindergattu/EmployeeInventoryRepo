@@ -6,7 +6,7 @@ public interface IInventoryDb { DbSet<Employee> Employees {get;} DbSet<Asset> As
 public record EmployeesQuery : IRequest<List<Employee>>;
 public record AssetsQuery : IRequest<List<Asset>>;
 public record HistoryQuery : IRequest<List<Allocation>>;
-public record SaveEmployee(int Id,string Name,string Email,string Department,bool Active=true): IRequest<int>;
+public record SaveEmployee(int Id,string Name,string Email,string Department,bool Active=true,string? AddressLine1=null): IRequest<int>;
 public record SaveAsset(int Id,string Tag,string Name,string Category): IRequest<int>;
 public record AssignAsset(int AssetId,int EmployeeId): IRequest<Unit>;
 public record ReturnAsset(int AssetId): IRequest<Unit>;
@@ -18,9 +18,10 @@ public class QueryHandlers(IInventoryDb db): IRequestHandler<EmployeesQuery,List
 public class CommandHandlers(IInventoryDb db): IRequestHandler<SaveEmployee,int>, IRequestHandler<SaveAsset,int>, IRequestHandler<AssignAsset,Unit>, IRequestHandler<ReturnAsset,Unit> {
  public async Task<int> Handle(SaveEmployee q,CancellationToken ct){
  if(string.IsNullOrWhiteSpace(q.Name)||string.IsNullOrWhiteSpace(q.Email)||string.IsNullOrWhiteSpace(q.Department)) throw new ArgumentException("All employee fields required");
+ if(q.AddressLine1 is { Length: > 500 }) throw new ArgumentException("Address Line1 cannot exceed 500 characters.");
  var e=q.Id==0?new Employee():await db.Employees.FindAsync([q.Id],ct)??throw new KeyNotFoundException();
  if(!q.Active && await db.Assets.AnyAsync(a=>a.EmployeeId==q.Id,ct)) throw new InvalidOperationException("Return assigned assets first");
- e.Name=q.Name.Trim();e.Email=q.Email.Trim();e.Department=q.Department.Trim();e.Active=q.Active;if(q.Id==0)db.Employees.Add(e);await db.SaveChangesAsync(ct);return e.Id;}
+ e.Name=q.Name.Trim();e.Email=q.Email.Trim();e.Department=q.Department.Trim();e.Active=q.Active;if(q.AddressLine1 is not null)e.AddressLine1=q.AddressLine1;if(q.Id==0)db.Employees.Add(e);await db.SaveChangesAsync(ct);return e.Id;}
  public async Task<int> Handle(SaveAsset q,CancellationToken ct){
  if(string.IsNullOrWhiteSpace(q.Tag)||string.IsNullOrWhiteSpace(q.Name)||string.IsNullOrWhiteSpace(q.Category))throw new ArgumentException("All asset fields required");
  var a=q.Id==0?new Asset():await db.Assets.FindAsync([q.Id],ct)??throw new KeyNotFoundException();a.Tag=q.Tag.Trim();a.Name=q.Name.Trim();a.Category=q.Category.Trim();if(q.Id==0)db.Assets.Add(a);await db.SaveChangesAsync(ct);return a.Id;}
