@@ -1,0 +1,43 @@
+name: EmployeeInventory feature quality
+
+on:
+  push:
+    branches: ['feature/**']
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: mcr.microsoft.com/playwright:v1.65.2-noble
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the API
+        run: dotnet build backend/Api/Api.csproj --configuration Release -warnaserror:NU1901,NU1902,NU1903,NU1904
+      - name: Test the backend
+        run: dotnet test backend/IntegrationTests/IntegrationTests.csproj --configuration Release --logger trx -warnaserror:NU1901,NU1902,NU1903,NU1904
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --ignore-scripts
+      - name: Build the frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Run Playwright
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ci-evidence-${{ github.run_id }}
+          path: |
+            backend/IntegrationTests/TestResults/*.trx
+            frontend/playwright-report/
+          if-no-files-found: warn
