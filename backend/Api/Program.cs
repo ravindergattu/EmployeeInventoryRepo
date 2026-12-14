@@ -29,6 +29,8 @@ using (var scope = app.Services.CreateScope())
         IF @lockResult < 0 THROW 51001, 'Could not acquire the EmployeeInventory schema lock.', 1;
         IF COL_LENGTH('dbo.Employees', 'AddressLine1') IS NULL
             ALTER TABLE dbo.Employees ADD AddressLine1 nvarchar(500) NULL;
+        IF COL_LENGTH('dbo.Employees', 'Phone') IS NULL
+            ALTER TABLE dbo.Employees ADD Phone nvarchar(15) NULL;
         """);
     await schemaUpdate.CommitAsync();
 }
